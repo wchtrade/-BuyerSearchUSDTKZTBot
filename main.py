@@ -60,7 +60,7 @@ async def get_binance(session, trade_type):
             "tradeType": trade_type, "page": 1, "rows": 10,
             "merchantCheck": False
         }, headers={"Content-Type": "application/json"},
-        timeout=aiohttp.ClientTimeout(total=15)) as r:
+        timeout=aiohttp.ClientTimeout(total=8)) as r:
             if r.status == 200:
                 data = await r.json()
                 results = []
@@ -101,9 +101,9 @@ async def get_best(session, trade_type):
 async def scan(session):
     stats["scans"] += 1
     try:
-        buy_ad = await get_best(session, "BUY")
-        await asyncio.sleep(1)
-        sell_ad = await get_best(session, "SELL")
+        buy_ad = await asyncio.wait_for(get_best(session, "BUY"), timeout=20)
+        await asyncio.sleep(0.5)
+        sell_ad = await asyncio.wait_for(get_best(session, "SELL"), timeout=20)
 
         if not buy_ad or not sell_ad:
             return None
@@ -311,7 +311,14 @@ async def handle(session, text):
 
     elif cmd == "/scan":
         await send_msg(session, "🔍 Сканирую Binance KZT...")
-        r = await scan(session)
+        try:
+            r = await asyncio.wait_for(scan(session), timeout=30)
+        except asyncio.TimeoutError:
+            await send_msg(session, "⏱ Таймаут — Binance не отвечает. Попробуй через минуту.")
+            return
+        except Exception as e:
+            await send_msg(session, f"❌ Ошибка: {str(e)[:100]}")
+            return
         if not r:
             await send_msg(session, "❌ Нет данных. Попробуй позже.")
             return
@@ -338,7 +345,14 @@ async def handle(session, text):
 
     elif cmd == "/rates":
         await send_msg(session, "📊 Получаю курс...")
-        r = await scan(session)
+        try:
+            r = await asyncio.wait_for(scan(session), timeout=30)
+        except asyncio.TimeoutError:
+            await send_msg(session, "⏱ Таймаут — Binance не отвечает. Попробуй через минуту.")
+            return
+        except Exception as e:
+            await send_msg(session, f"❌ Ошибка: {str(e)[:100]}")
+            return
         await send_msg(session, format_rates(r))
 
     elif cmd == "/best":
