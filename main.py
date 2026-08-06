@@ -12,37 +12,32 @@ TG_TOKEN = os.environ.get("ARB_BOT_TOKEN", "")
 CHAT_ID = None
 
 # ══════════════════════════════════════════════════════════════
-# НАЗНАЧЕНИЕ: ТРЕУГОЛЬНЫЙ АРБИТРАЖ ВНУТРИ ОДНОЙ БИРЖИ (KuCoin), ТОЛЬКО
-# МОНИТОРИНГ — реальных ордеров эта система не отправляет, физически
-# такой возможности в коде нет.
+# НАЗНАЧЕНИЕ: ТРЕУГОЛЬНЫЙ АРБИТРАЖ ВНУТРИ ОДНОЙ БИРЖИ (HTX), ТОЛЬКО
+# МОНИТОРИНГ — реальных ордеров эта система не отправляет.
 #
-# Идея отличается от межбиржевого арбитража (WorkerArbBot): здесь не
-# сравниваются цены одной монеты МЕЖДУ биржами (Binance vs KuCoin — там
-# рынок вычищен профессиональными маркет-мейкерами почти всегда), а
-# ищется рассинхрон МЕЖДУ ТРЕМЯ СВЯЗАННЫМИ ПАРАМИ на ОДНОЙ бирже:
+# Это версия CircleKuCoin, перестроенная под HTX вместо KuCoin — по
+# запросу, как контрольный эксперимент. На KuCoin результат оказался
+# идеально ровным (-0.30% на любом маршруте — ровно стоимость трёх
+# комиссий, рынок вычищен маркет-мейкерами полностью, реального
+# арбитража там нет). Перед запуском этой версии стоит понимать два
+# структурных отличия, которые делают положительный результат ЗДЕСЬ
+# менее вероятным, а не более:
 #
-#   USDT → COIN → BRIDGE (BTC/ETH) → USDT
+#   1) Комиссия HTX — 0.20% за ногу против 0.10% на KuCoin. За круг из
+#      трёх сделок это 0.60% вместо 0.30% — "нулевая точка" эффективного
+#      рынка на HTX будет вдвое глубже в минусе. Чтобы найти РЕАЛЬНУЮ
+#      возможность, нужен вдвое больший перекос цены, чем на KuCoin,
+#      просто чтобы отбить комиссии.
+#   2) Весь опыт с HTX в WorkerArbBot (ZIL, ZK, RVN) показывал тонкие,
+#      оторванные от рынка стаканы на многих альткоинах — то же самое
+#      будет резать список кандидатов сильнее, чем на KuCoin, через
+#      MIN_DEPTH_LEVELS, а спреды, которые всё же пройдут фильтр,
+#      требуют повышенной настороженности (могли оказаться тем же
+#      рассинхроном котировки, что и раньше).
 #
-# Если конвертировать по кругу и в конце получилось больше USDT, чем
-# было в начале (за вычетом трёх комиссий) — вот и возможность. За
-# такими внутренними рассинхронами на менее популярных парах следят
-# меньше ботов, чем за прямым сравнением Binance/KuCoin, поэтому шанс
-# найти что-то реальное здесь в принципе другой.
-#
-# KuCoin выбрана из трёх ваших бирж намеренно: у нее больше листингов
-# мелких альткоинов, чем у Binance (потенциально больше некому
-# выравнивать), и заметно более глубокие стаканы на большинстве пар,
-# чем у HTX (которая в WorkerArbBot неоднократно подводила именно
-# тонкой ликвидностью).
-#
-# ВСЕ уроки, полученные на WorkerArbBot и ArbScreenerBot, применены
-# здесь сразу, с первого дня, а не добавлены постфактум:
-#   - реальная глубина стакана (walk-the-book) на каждой из трёх ног,
-#     а не наивная top-of-book цена;
-#   - потолок правдоподобности спреда — маршрут с итоговой чистой
-#     маржой выше SUSPICIOUS_SPREAD_PCT считается подозрительным
-#     (устаревшие/рассинхронные данные), а не золотой находкой;
-#   - минимум уровней стакана на каждой ноге для доверия сигналу.
+# Если и здесь результат окажется таким же ровным "-0.6% на любом
+# маршруте" — это будет означать то же самое, что и с KuCoin: рынок
+# эффективен, реального арбитража тут нет, эксперимент закрыт.
 # ══════════════════════════════════════════════════════════════
 
 config = {
@@ -51,16 +46,14 @@ config = {
     "scan_interval":   8,
 }
 
-SUSPICIOUS_SPREAD_PCT = 5.0   # см. объяснение выше и весь опыт с ZIL/COTI
-MIN_DEPTH_LEVELS = 10         # минимум уровней стакана с каждой стороны на КАЖДОЙ ноге
+SUSPICIOUS_SPREAD_PCT = 5.0
+MIN_DEPTH_LEVELS = 10
 
-FEES = {"KuCoin": 0.10}  # % за одну ногу (taker), три ноги = 0.30% суммарно за круг
+FEES = {"HTX": 0.20}  # % за одну ногу (taker) — вдвое выше, чем на KuCoin
 
-BRIDGES = ["BTC", "ETH"]  # через какие валюты строим треугольник
+BRIDGES = ["BTC", "ETH"]
 QUOTE = "USDT"
 
-# Список монет-кандидатов — те же, что в скрининге ArbScreenerBot, для
-# единообразия и чтобы не изобретать новый список с нуля.
 SYMBOLS = [
     "BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "TRX", "DOT", "AVAX",
     "LINK", "NEAR", "ATOM", "LTC", "BCH", "ETC", "BNB",
@@ -123,37 +116,43 @@ async def get_updates(session, offset=0):
 
 
 # ═══════════════════════════════════════
-# KUCOIN: стакан по конкретной паре
+# HTX: стакан по конкретной паре
+# ИСПРАВЛЕНИЕ по сравнению с версией для KuCoin: формат символа у HTX —
+# слитные строчные буквы ("trxusdt"), не "TRX-USDT", и структура ответа
+# другая (data.tick.bids/asks, а не data.bids/asks напрямую).
 # ═══════════════════════════════════════
 
-def kucoin_symbol(base: str, quote: str) -> str:
-    return f"{base}-{quote}"
+HTX_BASE = "https://api.huobi.pro"
 
 
-async def get_orderbook_kucoin(session, base: str, quote: str) -> Optional[Dict]:
-    symbol = kucoin_symbol(base, quote)
+def htx_symbol(base: str, quote: str) -> str:
+    return f"{base.lower()}{quote.lower()}"
+
+
+async def get_orderbook_htx(session, base: str, quote: str) -> Optional[Dict]:
+    symbol = htx_symbol(base, quote)
     try:
-        async with session.get("https://api.kucoin.com/api/v1/market/orderbook/level2_20",
-                                params={"symbol": symbol}, timeout=aiohttp.ClientTimeout(total=8)) as r:
+        async with session.get(f"{HTX_BASE}/market/depth",
+                                params={"symbol": symbol, "type": "step0"},
+                                timeout=aiohttp.ClientTimeout(total=8)) as r:
             d = await r.json()
-            data = d.get("data", {}) or {}
-            bids = [[float(p), float(q)] for p, q in data.get("bids", [])]
-            asks = [[float(p), float(q)] for p, q in data.get("asks", [])]
+            tick = d.get("tick", {}) or {}
+            bids = [[float(p), float(q)] for p, q in tick.get("bids", [])]
+            asks = [[float(p), float(q)] for p, q in tick.get("asks", [])]
             if not bids or not asks:
                 return None
             return {"bids": bids, "asks": asks}
     except Exception as e:
-        logger.error(f"KuCoin orderbook {symbol}: {e}")
+        logger.error(f"HTX orderbook {symbol}: {e}")
         return None
 
 
 # ═══════════════════════════════════════
 # WALK-THE-BOOK — честная цена исполнения по реальной глубине
+# (идентично версии для KuCoin — сам расчёт не зависит от биржи)
 # ═══════════════════════════════════════
 
 def walk_by_notional(levels: List[list], target_notional: float):
-    """Покупка: тратим target_notional единиц котируемой валюты, получаем
-    базовую монету. Возвращает (кол-во базовой монеты, заполнено ли полностью)."""
     remaining = target_notional
     base_qty = 0.0
     levels_used = 0
@@ -173,8 +172,6 @@ def walk_by_notional(levels: List[list], target_notional: float):
 
 
 def walk_by_qty(levels: List[list], target_qty: float):
-    """Продажа: отдаём target_qty базовой монеты, получаем котируемую
-    валюту. Возвращает (кол-во котируемой валюты, заполнено ли полностью)."""
     remaining = target_qty
     quote_out = 0.0
     levels_used = 0
@@ -195,28 +192,22 @@ def walk_by_qty(levels: List[list], target_qty: float):
 # ═══════════════════════════════════════
 
 async def calc_triangle(session, coin: str, bridge: str, lot_usdt: float) -> List[dict]:
-    """Считает ОБА направления треугольника для (coin, bridge) с реальной
-    глубиной стакана на всех трёх ногах. Возвращает список найденных
-    возможностей (может быть 0, 1 или 2 — по одной на направление)."""
-    ob_coin_usdt = await get_orderbook_kucoin(session, coin, QUOTE)
-    ob_coin_bridge = await get_orderbook_kucoin(session, coin, bridge)
-    ob_bridge_usdt = await get_orderbook_kucoin(session, bridge, QUOTE)
+    ob_coin_usdt = await get_orderbook_htx(session, coin, QUOTE)
+    ob_coin_bridge = await get_orderbook_htx(session, coin, bridge)
+    ob_bridge_usdt = await get_orderbook_htx(session, bridge, QUOTE)
 
     if not ob_coin_usdt or not ob_coin_bridge or not ob_bridge_usdt:
-        return []  # какой-то из трёх пар нет на KuCoin — это нормально, не для всех монет есть мост
+        return []
 
-    fee = FEES.get("KuCoin", 0.1) / 100
+    fee = FEES.get("HTX", 0.2) / 100
     results = []
     books = {"coin_usdt": ob_coin_usdt, "coin_bridge": ob_coin_bridge, "bridge_usdt": ob_bridge_usdt}
 
-    # Проверка глубины — если хоть одна из трёх ног тонкая, весь маршрут
-    # считается непроверенным независимо от того, что покажет расчёт спреда.
     thin = False
     for name, ob in books.items():
         if len(ob["bids"]) < MIN_DEPTH_LEVELS or len(ob["asks"]) < MIN_DEPTH_LEVELS:
             thin = True
 
-    # --- Путь A: USDT -> COIN -> BRIDGE -> USDT ---
     coins, full1, lv1 = walk_by_notional(ob_coin_usdt["asks"], lot_usdt)
     if full1 and coins > 0:
         coins_after_fee = coins * (1 - fee)
@@ -235,7 +226,6 @@ async def calc_triangle(session, coin: str, bridge: str, lot_usdt: float) -> Lis
                     "levels": [lv1, lv2, lv3], "thin_book": thin,
                 })
 
-    # --- Путь B: USDT -> BRIDGE -> COIN -> USDT ---
     bridge_qty, full1b, lv1b = walk_by_notional(ob_bridge_usdt["asks"], lot_usdt)
     if full1b and bridge_qty > 0:
         bridge_after_fee = bridge_qty * (1 - fee)
@@ -287,11 +277,11 @@ def format_signal(opp: dict) -> str:
     if opp["net_pct"] >= SUSPICIOUS_SPREAD_PCT:
         warning += (
             f"\n⚠️⚠️ *Маржа {opp['net_pct']}% ОЧЕНЬ большая для треугольника на одной бирже — "
-            f"скорее всего одна из трёх котировок устарела/рассинхронна, а не настоящая "
-            f"возможность.*\n"
+            f"скорее всего одна из трёх котировок устарела/рассинхронна (HTX уже не раз это "
+            f"показывала), а не настоящая возможность.*\n"
         )
     return (
-        f"🔺 *ТРЕУГОЛЬНИК (KuCoin): {opp['path']}*\n"
+        f"🔺 *ТРЕУГОЛЬНИК (HTX): {opp['path']}*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"🔵 ТОЛЬКО МОНИТОРИНГ (реальных ордеров нет)\n\n"
         f"Чистая маржа за круг: `{opp['net_pct']}%`\n"
@@ -352,20 +342,19 @@ async def handle_command(session, text, chat_id):
 
     if cmd == "/start":
         await send_tg(session,
-            f"✅ *TriangleKuCoinBot — треугольный арбитраж внутри KuCoin*\n"
+            f"✅ *TriangleHTXBot — треугольный арбитраж внутри HTX*\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"Только мониторинг — реальных ордеров эта система НЕ отправляет, "
-            f"такой возможности физически нет в коде.\n\n"
-            f"Ищет рассинхрон по кругу USDT→МОНЕТА→МОСТ→USDT на одной бирже "
-            f"(KuCoin), а не между биржами.\n\n"
+            f"Только мониторинг — реальных ордеров эта система НЕ отправляет.\n\n"
+            f"Контрольный эксперимент к CircleKuCoin (тот же принцип, другая биржа). "
+            f"Комиссия HTX выше (0.20%/ногу против 0.10% на KuCoin) — за круг из трёх "
+            f"сделок это 0.60% вместо 0.30%, порог входа выше вдвое.\n\n"
             f"Монет-кандидатов: {len(SYMBOLS)} | Мосты: {', '.join(BRIDGES)}\n"
             f"⚙️ Лот: `{config['lot_usdt']} USDT` | Порог маржи: `{config['min_profit_pct']}%`\n"
             f"⚙️ Порог подозрительного спреда: `{SUSPICIOUS_SPREAD_PCT}%`\n"
             f"⚙️ Минимум уровней стакана на ногу: `{MIN_DEPTH_LEVELS}`\n\n"
             f"*Команды:*\n"
             f"/scan — скан сейчас\n"
-            f"/depthcheck МОНЕТА МОСТ — подробный разбор одного треугольника "
-            f"(пример: `/depthcheck SUSHI BTC`)\n"
+            f"/depthcheck МОНЕТА МОСТ — подробный разбор одного треугольника\n"
             f"/top — топ маршрутов без порога прямо сейчас\n"
             f"/leaderboard — какие монеты чаще всего дают сигналы\n"
             f"/stats — статистика | /history — последние сигналы\n"
@@ -373,7 +362,7 @@ async def handle_command(session, text, chat_id):
         )
 
     elif cmd == "/scan":
-        await send_tg(session, f"🔍 Считаю треугольники по {len(SYMBOLS)} монетам × {len(BRIDGES)} мостам на KuCoin...")
+        await send_tg(session, f"🔍 Считаю треугольники по {len(SYMBOLS)} монетам × {len(BRIDGES)} мостов на HTX...")
         opps = await scan_cycle(session)
         if not opps:
             await send_tg(session,
@@ -390,17 +379,17 @@ async def handle_command(session, text, chat_id):
 
     elif cmd == "/depthcheck":
         if len(parts) < 3:
-            await send_tg(session, "Пример: `/depthcheck SUSHI BTC` — разбор треугольника "
-                                    "USDT→SUSHI→BTC→USDT и обратного направления")
+            await send_tg(session, "Пример: `/depthcheck TRX BTC` — разбор треугольника "
+                                    "USDT→TRX→BTC→USDT и обратного направления")
             return
         coin, bridge = parts[1].upper(), parts[2].upper()
-        await send_tg(session, f"🔍 Считаю треугольник {coin}/{bridge} на KuCoin с реальной глубиной...")
+        await send_tg(session, f"🔍 Считаю треугольник {coin}/{bridge} на HTX с реальной глубиной...")
         results = await calc_triangle(session, coin, bridge, config["lot_usdt"])
         if not results:
             await send_tg(session, f"❌ Не удалось посчитать — вероятно, пары {coin}-{bridge} "
-                                    f"или {bridge}-USDT нет на KuCoin.")
+                                    f"или {bridge}-USDT нет на HTX.")
             return
-        msg = f"📏 *ТРЕУГОЛЬНИК {coin}/{bridge} (KuCoin)*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        msg = f"📏 *ТРЕУГОЛЬНИК {coin}/{bridge} (HTX)*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
         for r in results:
             icon = "✅" if not r["thin_book"] and r["net_pct"] < SUSPICIOUS_SPREAD_PCT else "❌"
             msg += (f"{icon} *{r['path']}*\n"
@@ -422,7 +411,7 @@ async def handle_command(session, text, chat_id):
         if not opps:
             await send_tg(session, "❌ Нет данных вообще ни по одному маршруту.")
             return
-        msg = f"📊 *ТОП-20 ТРЕУГОЛЬНИКОВ — {datetime.now().strftime('%H:%M:%S')}*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        msg = f"📊 *ТОП-20 ТРЕУГОЛЬНИКОВ (HTX) — {datetime.now().strftime('%H:%M:%S')}*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
         for i, o in enumerate(opps[:20], 1):
             flags = ""
             if o["thin_book"]:
@@ -453,6 +442,7 @@ async def handle_command(session, text, chat_id):
         await send_tg(session,
             f"📈 *СТАТИСТИКА*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
             f"🔵 ТОЛЬКО МОНИТОРИНГ — реальных ордеров нет\n"
+            f"Биржа: HTX (комиссия за круг 0.60%)\n"
             f"Аптайм: {h}ч {m}м\n\n"
             f"🔍 Сканов: {stats['scans']}\n"
             f"🎯 Надёжных сигналов: {stats['signals']}\n"
@@ -553,7 +543,7 @@ async def main():
         logger.error("ARB_BOT_TOKEN не установлен!")
         return
     logger.info(
-        f"TriangleKuCoinBot (только мониторинг) | {len(SYMBOLS)} монет × {len(BRIDGES)} мостов | "
+        f"TriangleHTXBot (только мониторинг) | {len(SYMBOLS)} монет × {len(BRIDGES)} мостов | "
         f"лот {config['lot_usdt']} USDT | порог {config['min_profit_pct']}% | "
         f"подозрительный спред >{SUSPICIOUS_SPREAD_PCT}% | мин. уровней стакана {MIN_DEPTH_LEVELS}"
     )
