@@ -4,8 +4,10 @@ import logging
 import os
 from datetime import datetime
 
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
 
 TOKEN = os.environ.get("ARBITRAGE_BOT_TOKEN", "")
 CHAT_ID = None
@@ -13,7 +15,9 @@ MIN_MARGIN = 1.0
 MIN_ORDERS = 10
 MIN_COMPLETION = 0.90
 
+
 stats = {"total_signals": 0, "best_margin": 0, "scans": 0}
+
 
 # ═══════════════════════════════════════════════
 # ЗАЩИТА ОТ ПОВТОРОВ
@@ -28,6 +32,7 @@ last_signal = {
     "net": None,
 }
 
+
 def is_duplicate(buy_ad, sell_ad, net):
     """Проверить что сигнал новый а не повтор"""
     # Считаем дублем если те же трейдеры И цена отличается менее чем на 0.5 KZT
@@ -41,6 +46,7 @@ def is_duplicate(buy_ad, sell_ad, net):
     )
     return same_buy and same_sell
 
+
 def save_signal(buy_ad, sell_ad, net):
     """Запомнить последний отправленный сигнал"""
     last_signal["buy_nick"] = buy_ad["nick"]
@@ -48,6 +54,7 @@ def save_signal(buy_ad, sell_ad, net):
     last_signal["buy_price"] = buy_ad["price"]
     last_signal["sell_price"] = sell_ad["price"]
     last_signal["net"] = net
+
 
 # ═══════════════════════════════════════════════
 # BINANCE P2P — KZT
@@ -87,13 +94,15 @@ async def get_binance(session, trade_type):
         logger.error(f"Binance {trade_type}: {e}")
     return []
 
+
 async def get_best(session, trade_type):
     ads = await get_binance(session, trade_type)
     if not ads:
         return None
     rated = [a for a in ads if a["rating_ok"]]
     pool = rated if rated else ads
-    return min(pool, key=lambda x: x["price"]) if trade_type == "BUY" else max(pool, key=lambda x: x["price"])
+    return min(pool, key=lambda x: x["price"]) if trade_type == "SELL" else max(pool, key=lambda x: x["price"])
+
 
 # ═══════════════════════════════════════════════
 # СКАНИРОВАНИЕ
@@ -101,18 +110,29 @@ async def get_best(session, trade_type):
 async def scan(session):
     stats["scans"] += 1
     try:
-        buy_ad = await asyncio.wait_for(get_best(session, "BUY"), timeout=20)
+        # ИСПРАВЛЕНИЕ 08.08: tradeType в API Binance P2P описывает роль
+        # АВТОРА объявления, не то, что хочет пользователь. tradeType="SELL"
+        # — это объявления людей, которые ПРОДАЮТ USDT (у них покупаете вы,
+        # нужна МИНИМАЛЬНАЯ цена среди них). tradeType="BUY" — объявления
+        # людей, которые ПОКУПАЮТ USDT (им продаёте вы, нужна МАКСИМАЛЬНАЯ
+        # цена). Раньше эти две роли были перепутаны местами — бот считал
+        # маржу отрицательной там, где реально был плюс, и наоборот.
+        buy_ad = await asyncio.wait_for(get_best(session, "SELL"), timeout=20)
         await asyncio.sleep(0.5)
-        sell_ad = await asyncio.wait_for(get_best(session, "SELL"), timeout=20)
+        sell_ad = await asyncio.wait_for(get_best(session, "BUY"), timeout=20)
+
 
         if not buy_ad or not sell_ad:
             return None
 
+
         gross = ((sell_ad["price"] - buy_ad["price"]) / buy_ad["price"]) * 100
         net = round(gross - 0.6, 2)
 
+
         if net > stats["best_margin"]:
             stats["best_margin"] = net
+
 
         return {
             "buy": buy_ad,
@@ -126,6 +146,7 @@ async def scan(session):
         logger.error(f"Scan error: {e}")
         return None
 
+
 # ═══════════════════════════════════════════════
 # ФОРМАТИРОВАНИЕ
 # ═══════════════════════════════════════════════
@@ -135,6 +156,7 @@ def stars(orders, completion):
     elif orders >= 100 and completion >= 0.92: return "⭐⭐⭐"
     elif orders >= 50 and completion >= 0.90: return "⭐⭐"
     else: return "⭐"
+
 
 def format_signal(r):
     buy = r["buy"]
@@ -172,6 +194,7 @@ def format_signal(r):
         f"🕐 {r['time']} {datetime.now().strftime('%d.%m.%Y')}"
     )
 
+
 def format_rates(r):
     if not r:
         return "❌ Нет данных"
@@ -190,6 +213,7 @@ def format_rates(r):
         f"   {sell['orders']} сделок | {round(sell['completion']*100)}%\n\n"
         f"{'🟢 ПРИБЫЛЬНО' if r['profitable'] else f'🔴 Ниже порога {MIN_MARGIN}%'}"
     )
+
 
 def format_stats():
     dup = last_signal
@@ -212,6 +236,7 @@ def format_stats():
         f"🕐 {datetime.now().strftime('%H:%M:%S %d.%m.%Y')}"
     )
 
+
 def format_top_traders(buy_ads, sell_ads):
     text = "🏆 *ТОП ТРЕЙДЕРЫ — Binance KZT*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
     text += "📥 *Лучшие продавцы USDT:*\n"
@@ -230,6 +255,7 @@ def format_top_traders(buy_ads, sell_ads):
         )
     return text
 
+
 HELP_TEXT = (
     "🤖 *USDT/KZT АРБИТРАЖ — Binance P2P*\n"
     "━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -247,6 +273,7 @@ HELP_TEXT = (
     "сигналы не повторяются.\n"
     "⏱ Мониторинг каждые 5 минут."
 )
+
 
 SAFETY_TEXT = (
     "🛡 *ПРАВИЛА БЕЗОПАСНОСТИ*\n"
@@ -268,6 +295,7 @@ SAFETY_TEXT = (
     "Фальшивый платёж = потеря всей суммы"
 )
 
+
 # ═══════════════════════════════════════════════
 # TELEGRAM
 # ═══════════════════════════════════════════════
@@ -283,6 +311,7 @@ async def send_msg(session, text):
     except Exception as e:
         logger.error(f"Send: {e}")
 
+
 async def get_updates(session, offset=0):
     try:
         async with session.get(
@@ -294,10 +323,12 @@ async def get_updates(session, offset=0):
     except:
         return []
 
+
 async def handle(session, text):
     global MIN_MARGIN, MIN_ORDERS, MIN_COMPLETION
     parts = text.strip().split()
     cmd = parts[0].lower()
+
 
     if cmd == "/start":
         await send_msg(session,
@@ -308,6 +339,7 @@ async def handle(session, text):
             "🔄 Защита от дублей: ВКЛ\n\n"
             + HELP_TEXT.format(min_margin=MIN_MARGIN)
         )
+
 
     elif cmd == "/scan":
         await send_msg(session, "🔍 Сканирую Binance KZT...")
@@ -343,6 +375,7 @@ async def handle(session, text):
                 f"Продолжаю мониторинг каждые 5 минут."
             )
 
+
     elif cmd == "/rates":
         await send_msg(session, "📊 Получаю курс...")
         try:
@@ -355,6 +388,7 @@ async def handle(session, text):
             return
         await send_msg(session, format_rates(r))
 
+
     elif cmd == "/best":
         await send_msg(session, "🏆 Ищу лучшую возможность...")
         r = await scan(session)
@@ -363,20 +397,25 @@ async def handle(session, text):
         else:
             await send_msg(session, "❌ Нет данных")
 
+
     elif cmd == "/top":
         await send_msg(session, "🏆 Загружаю трейдеров...")
-        buy_ads = await get_binance(session, "BUY")
-        sell_ads = await get_binance(session, "SELL")
+        buy_ads = await get_binance(session, "SELL")
+        sell_ads = await get_binance(session, "BUY")
         await send_msg(session, format_top_traders(buy_ads, sell_ads))
+
 
     elif cmd == "/stats":
         await send_msg(session, format_stats())
 
+
     elif cmd == "/safety":
         await send_msg(session, SAFETY_TEXT)
 
+
     elif cmd == "/help":
         await send_msg(session, HELP_TEXT.format(min_margin=MIN_MARGIN))
+
 
     elif cmd == "/setmargin":
         try:
@@ -385,12 +424,14 @@ async def handle(session, text):
         except:
             await send_msg(session, "❌ Пример: `/setmargin 1.5`")
 
+
     elif cmd == "/setorders":
         try:
             MIN_ORDERS = int(parts[1])
             await send_msg(session, f"✅ Мин. сделок: *{MIN_ORDERS}*")
         except:
             await send_msg(session, "❌ Пример: `/setorders 50`")
+
 
 # ═══════════════════════════════════════════════
 # ЦИКЛЫ
@@ -412,6 +453,7 @@ async def polling_loop(session):
             logger.error(f"Polling: {e}")
         await asyncio.sleep(1)
 
+
 async def monitor_loop(session):
     await asyncio.sleep(60)
     while True:
@@ -432,6 +474,7 @@ async def monitor_loop(session):
                 logger.error(f"Monitor: {e}")
         await asyncio.sleep(300)
 
+
 async def main():
     if not TOKEN:
         logger.error("ARBITRAGE_BOT_TOKEN не установлен!")
@@ -441,6 +484,7 @@ async def main():
         connector=aiohttp.TCPConnector(ssl=False)
     ) as session:
         await asyncio.gather(polling_loop(session), monitor_loop(session))
+
 
 if __name__ == "__main__":
     asyncio.run(main())
